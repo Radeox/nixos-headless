@@ -8,7 +8,6 @@
     docker-compose
     duf
     dust
-    fastfetch
     fd
     fzf
     gcc
@@ -37,7 +36,6 @@
     uv
     uv-sort
     wget
-    whois
     yazi
     zip
   ];
