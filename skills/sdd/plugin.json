@@ -1,0 +1,4 @@
+{
+  "name": "sdd",
+  "description": "Spec-Driven Development (SDD) workflow plugin for Antigravity with strict test and spec immutability guarantees."
+}

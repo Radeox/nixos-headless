@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.sdd_test_checkpoint.json
+.pytest_cache/
+.env
+

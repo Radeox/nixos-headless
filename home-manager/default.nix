@@ -1,6 +1,7 @@
 { ... }:
 {
   imports = [
+    ../skills
     ./git.nix
     ./neovim.nix
     ./programs.nix
