@@ -1,4 +1,4 @@
-{ ... }:
+{ pkgs, ... }:
 {
   programs.neovim = {
     enable = true;
@@ -12,33 +12,98 @@
     withNodeJs = true;
     withPython3 = true;
 
-    # Setup init.lua for AstroNvim
+    # Nix-managed plugins (pinned to flake.lock)
+    plugins = with pkgs.vimPlugins; [
+      mini-base16
+      snacks-nvim
+      blink-cmp
+      nvim-lspconfig
+      conform-nvim
+      bufferline-nvim
+      lualine-nvim
+      which-key-nvim
+      gitsigns-nvim
+      nvim-web-devicons
+      (nvim-treesitter.withPlugins (
+        p: with p; [
+          bash
+          css
+          diff
+          dockerfile
+          git_rebase
+          gitcommit
+          html
+          htmldjango
+          javascript
+          json
+          lua
+          luadoc
+          markdown
+          markdown_inline
+          nix
+          php
+          phpdoc
+          python
+          query
+          regex
+          scss
+          toml
+          tsx
+          typescript
+          vim
+          vimdoc
+          yaml
+        ]
+      ))
+    ];
+
+    # LSP servers, formatters, and picker tools (replaces Mason)
+    extraPackages = with pkgs; [
+      # Picker / Explorer
+      ripgrep
+      fd
+
+      # Python / Django
+      pyright
+      ruff
+      djlint
+
+      # PHP
+      phpactor
+
+      # JavaScript / TypeScript / Web
+      deno
+      prettier
+
+      # Nix
+      nil
+      nixpkgs-fmt
+
+      # Shell
+      shfmt
+
+      # Lua
+      lua-language-server
+      stylua
+    ];
+
     initLua = ''
-      local lazypath = vim.env.LAZY or vim.fn.stdpath "data" .. "/lazy/lazy.nvim"
+      require("mini.base16").setup({
+        palette = {
+          base00 = "#292828", base01 = "#32302f", base02 = "#504945", base03 = "#665c54",
+          base04 = "#bdae93", base05 = "#ddc7a1", base06 = "#ebdbb2", base07 = "#fbf1c7",
+          base08 = "#ea6962", base09 = "#e78a4e", base0A = "#d8a657", base0B = "#a9b665",
+          base0C = "#89b482", base0D = "#7daea3", base0E = "#d3869b", base0F = "#bd6f3e",
+        },
+      })
 
-      if not (vim.env.LAZY or (vim.uv or vim.loop).fs_stat(lazypath)) then
-        -- stylua: ignore
-        local result = vim.fn.system({ "git", "clone", "--filter=blob:none", "https://github.com/folke/lazy.nvim.git", "--branch=stable", lazypath })
-        if vim.v.shell_error ~= 0 then
-          -- stylua: ignore
-          vim.api.nvim_echo({ { ("Error cloning lazy.nvim:\n%s\n"):format(result), "ErrorMsg" }, { "Press any key to exit...", "MoreMsg" } }, true, {})
-          vim.fn.getchar()
-          vim.cmd.quit()
-        end
-      end
-
-      vim.opt.rtp:prepend(lazypath)
-
-      -- validate that lazy is available
-      if not pcall(require, "lazy") then
-        -- stylua: ignore
-        vim.api.nvim_echo({ { ("Unable to load lazy from: %s\n"):format(lazypath), "ErrorMsg" }, { "Press any key to exit...", "MoreMsg" } }, true, {})
-        vim.fn.getchar()
-        vim.cmd.quit()
-      end
-
-      require "lazy_setup"
-      require "polish"
+      require("config.options")
+      require("config.plugins")
+      require("config.lsp")
+      require("config.keymaps")
     '';
   };
+
+  # Deploy Lua configuration modules to ~/.config/nvim/lua/config/
+  xdg.configFile."nvim/lua/config".source = ./nvim;
 }
