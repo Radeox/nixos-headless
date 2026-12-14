@@ -61,10 +61,11 @@ The skill includes a zero-dependency helper script located at:
 `skills/sdd/scripts/sdd_helper.py` (or `.agents/plugins/sdd/skills/sdd/scripts/sdd_helper.py`).
 
 Common commands:
-- `python3 <skill_dir>/scripts/sdd_helper.py list` : List all specs grouped by status (showing `[READY]`, `[BLOCKED by: ...]`, or `[SUPERSEDED by SPEC-YYY]`).
+- `python3 <skill_dir>/scripts/sdd_helper.py list` : List all specs grouped by status (showing `[READY]`, `[BLOCKED by: ...]`, `[blocks: ...]`, `[SUPERSEDED by SPEC-YYY]`, circular dependency warnings, and overall completion progress).
 - `python3 <skill_dir>/scripts/sdd_helper.py new --title "<Title>" [--depends-on SPEC-001] [--supersedes SPEC-001] [--refs docs/...] [--verify-clean]` : Scaffold a new spec from `resources/spec-template.md` with auto-incremented ID, dependencies, supersedes link, and doc references.
+- `python3 <skill_dir>/scripts/sdd_helper.py validate --id SPEC-XXX [--check-tests --tests-dir tests] [--strict] [--json]` : Statically validate required sections, unfilled template placeholders, 100% `REQ-X` $\rightarrow$ `AC-X` coverage, vague/untestable wording, and (with `--check-tests`) `AC-X` $\rightarrow$ test annotation traceability.
 - `python3 <skill_dir>/scripts/sdd_helper.py approve --id SPEC-XXX` : Mark a draft specification as `approved` (freezing its body).
-- `python3 <skill_dir>/scripts/sdd_helper.py check-deps --id SPEC-XXX` : Verify a spec is `approved` and all its `depends_on` specs are `completed`.
+- `python3 <skill_dir>/scripts/sdd_helper.py check-deps --id SPEC-XXX` : Verify a spec is `approved`, has no circular dependencies, and all its `depends_on` specs are `completed`.
 - `python3 <skill_dir>/scripts/sdd_helper.py verify-clean` : Ensure git working directory is clean before starting spec creation or implementation (ignores `.sdd_test_checkpoint.json`).
 - `python3 <skill_dir>/scripts/sdd_helper.py freeze-tests --dir tests --spec SPEC-XXX [--commit]` : Lock test files and the `SPEC-XXX` checksum in `.sdd_test_checkpoint.json` before coding (protects previously frozen tests and the spec across tasks; `--commit` commits only `tests/` to git).
 - `python3 <skill_dir>/scripts/sdd_helper.py check-tests --dir tests` : Verify that neither frozen test files nor the locked spec file have been tampered with.
@@ -79,7 +80,8 @@ Common commands:
 ### Phase 0: Interactive Startup & Triage
 
 1. Execute `python3 <skill_dir>/scripts/sdd_helper.py list` to inspect existing specs.
-2. Prompt the user with options:
+2. If adopting SDD in an **existing (brownfield) codebase** that has no `specs/` or architectural `docs/` yet, consult `resources/brownfield.md` before drafting the first spec.
+3. Prompt the user with options:
    * **Option 1: Create a new specification** (or supersede an existing completed spec)
    * **Option 2: Implement an existing approved specification** (display list of available `[READY]` approved specs).
 
@@ -93,16 +95,17 @@ Common commands:
    python3 <skill_dir>/scripts/sdd_helper.py verify-clean
    ```
    If uncommitted changes exist, inform the user and request that they be committed, stashed, or reverted before creating a new spec.
-2. **Information Gathering**:
+2. **Information Gathering & Clarification Pass**:
    Consult any architectural documentation (`docs/`) and interview the user if needed to capture the 5 mandatory sections defined in `resources/spec-template.md`:
    - **1. Context & Motivation (Why)**: Problem statement and motivation.
    - **2. Requirements & Behavior (What)**:
      - *2.1 Functional Requirements*: Numbered `REQ-1`, `REQ-2`, ...
-     - *2.2 Data Models, Schemas & Contracts*: Explicit types, payloads, schemas, or API signatures.
+     - *2.2 Data Models, Schemas & Contracts*: Explicit inputs, outputs, types, payloads, database schema changes, or API contracts.
      - *2.3 Edge Cases & Error Handling*: Boundary conditions, failure modes, and error responses.
-   - **3. Non-Goals & Boundaries (What NOT to do)**: Explicit out-of-scope items and architectural constraints.
+   - **3. Non-Goals & Boundaries (What NOT to do)**: Explicit out-of-scope items and architectural constraints (and in brownfield repos, explicit integration touchpoints vs. protected files).
    - **4. Acceptance Criteria**: Measurable `Given... When... Then...` criteria (`AC-1`, `AC-2`, ...) mapped to `REQ-X`, including at least one negative/edge-case criterion.
    - **5. Verification & Test Strategy**: Test levels (unit/integration/E2E), target test files in `tests/`, required fixtures/mocks, and test runner command.
+   - **Clarification Pass (Before Freezing)**: Because approved specs are cryptographically frozen, explicitly surface and resolve any ambiguous requirements, open design trade-offs, or unspecified edge cases with the user *before* finalizing the draft (prefer structured multiple-choice questions via `ask_question` when discrete options exist).
 3. **Scaffold Spec File**:
    Run:
    ```bash
@@ -110,12 +113,12 @@ Common commands:
    ```
    This creates `specs/SPEC-XXX-<slug>.md` with frontmatter `status: draft`.
 4. **Draft & Run Pre-Approval Quality Gate**:
-   Populate the template sections and verify all quality checks before showing the user:
-   - [ ] No untestable vague adjectives ("fast", "robust", "user-friendly") without concrete rules or thresholds.
-   - [ ] Every `REQ-X` is covered by at least one `AC-X`.
-   - [ ] Section 2.3 (Edge Cases) and at least one negative/error `AC-X` are defined.
-   - [ ] Section 5 (Verification & Test Strategy) specifies the exact test runner command and target test paths.
-5. **User Review & Approval**:
+   Populate the template sections and run the automated validator before showing the user:
+   ```bash
+   python3 <skill_dir>/scripts/sdd_helper.py validate --id SPEC-XXX
+   ```
+   Fix all validation errors (missing sections, unfilled placeholders, uncovered `REQ-X`, missing `REQ-X` references on `AC-X`) and address vague-wording warnings before presenting the draft.
+5. **User Review & Approval (with Lean Review Summary)**:
    Upload the draft spec to Chopper (`https://chopper.radeox.it`) for mobile-friendly review using the credentials stored in `${XDG_CONFIG_HOME:-$HOME/.config}/sdd/.env` (falling back to `<skill_dir>/../../.env`), containing `CHOPPER_URL` and `CHOPPER_API_KEY`:
    ```bash
    for f in "${XDG_CONFIG_HOME:-$HOME/.config}/sdd/.env" "<skill_dir>/../../.env"; do
@@ -132,6 +135,11 @@ Common commands:
      - If neither `${XDG_CONFIG_HOME:-$HOME/.config}/sdd/.env` nor `<skill_dir>/../../.env` exists, or `CHOPPER_API_KEY` is missing, explicitly inform the user that the Chopper API key is missing in `~/.config/sdd/.env` and continue with the local file path.
      - If Chopper returns `401 Unauthorized`, explicitly inform the user that the configured `CHOPPER_API_KEY` is invalid and continue with the local file path.
      - If Chopper does not respond or returns another error, inform the user briefly and continue with the local file path.
+   - Alongside the spec link(s), include a concise **Review Summary**:
+     - **Key Decisions & Rationale**: Top 2–3 architectural/behavioral choices and why.
+     - **Watch-Outs / Items to Verify**: Edge cases, breaking changes, or integration risks the user should double-check before freezing.
+     - **Status Line**: `SPEC-XXX: <N> REQs, <M> ACs | Deps: <deps or None> | Progress: <completed>/<total> active specs`
+     - **Options**: Approve & freeze, Modify section, or Clarify open trade-offs.
    Once the user approves the spec, run:
    ```bash
    python3 <skill_dir>/scripts/sdd_helper.py approve --id SPEC-XXX
@@ -156,7 +164,9 @@ Follow these sequential steps strictly:
    - **Test files to be added in `tests/`**: Prefer separate test files per task so previously frozen test files remain untouched across incremental freezes.
    - **Expected behavior**: What the test will assert and what production code will be created/updated.
    - Ensure 100% of `AC-1..N` in the spec are assigned to at least one task.
-3. **Present the implementation plan to the user for explicit approval**.
+3. **Present the implementation plan to the user for explicit approval**, including:
+   - **Key Implementation Decisions & Watch-Outs**: Any notable design choices, existing files touched, or integration risks.
+   - **Status Line**: `SPEC-XXX: <N> tasks covering <M>/<M> ACs | Unblocks: <downstream specs or None>`
    DO NOT proceed to writing tests until the user reviews and approves the task breakdown.
 
 #### Step 3: Per-Task Red-Green Implementation Loop
@@ -194,16 +204,17 @@ For each approved task:
 #### Step 4: Full Suite Verification & Single Closing Commit
 1. Run the entire test suite across `tests/` to guarantee zero regressions.
 2. Run `python3 <skill_dir>/scripts/sdd_helper.py check-tests --dir tests` one final time.
-3. Close the spec:
+3. Run `python3 <skill_dir>/scripts/sdd_helper.py validate --id SPEC-XXX --check-tests --tests-dir tests` to confirm every `AC-X` is traced to at least one test annotation in `tests/`.
+4. Close the spec:
    ```bash
    python3 <skill_dir>/scripts/sdd_helper.py close --id SPEC-XXX --tests tests/Feature/MyTest.php [--coverage <pct>]
    ```
    This verifies the spec was not tampered with during implementation, enforces the coverage ratchet if `.sdd_coverage_baseline.json` exists (updating the baseline if coverage increased; for authorized refactoring specs that delete covered code, set `allow_coverage_drop: true` in spec frontmatter or pass `--allow-coverage-drop`), marks `status: completed`, records `completed_at: YYYY-MM-DD`, populates `test_files`, and deletes `.sdd_test_checkpoint.json`.
-4. Execute **1 single atomic closing git commit** containing all production code changes, the completed spec (and `.sdd_coverage_baseline.json` if used):
+5. Execute **1 single atomic closing git commit** containing all production code changes, the completed spec (and `.sdd_coverage_baseline.json` if used):
    ```bash
    git add specs/ <source_files>
    git commit -m "feat(SPEC-XXX): <Concise summary>
 
    Closes: SPEC-XXX"
    ```
-5. Confirm to the user that the specification is fully implemented, verified, and committed.
+6. Confirm to the user that the specification is fully implemented, verified, and committed.

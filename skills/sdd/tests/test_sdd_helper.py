@@ -503,6 +503,223 @@ status: draft # inline comment should still be stripped
             data = json.loads(baseline_path.read_text(encoding="utf-8"))
             self.assertEqual(data["scopes"]["default"], 85.0)
 
+    def test_validate_spec_complete_and_test_traceability(self):
+        spec_file = self.specs_dir / "SPEC-001-auth.md"
+        spec_file.write_text("""---
+id: SPEC-001
+title: "User Auth"
+status: draft
+depends_on: []
+supersedes: null
+refs: []
+created_at: 2026-12-14
+completed_at: null
+test_files: []
+---
+
+# SPEC-001: User Auth
+
+## 1. Context & Motivation (Why)
+Users need JWT-based login.
+
+## 2. Requirements & Behavior (What)
+
+### 2.1 Functional Requirements
+- **REQ-1**: Authenticate valid credentials and respond fast (< 200ms) with a signed JWT.
+- **REQ-2**: Reject invalid credentials with HTTP 401.
+
+### 2.2 Data Models, Schemas & Contracts
+POST /login accepts `{email, password}` and returns `{token}`.
+
+### 2.3 Edge Cases & Error Handling
+Empty password or unknown email returns HTTP 401 without leaking user existence.
+
+## 3. Non-Goals & Boundaries (What NOT to do)
+OAuth2 social login is out of scope.
+
+## 4. Acceptance Criteria
+- **AC-1** (covers REQ-1): Given a registered user, when POST /login with valid password, then return 200 and a valid JWT.
+- **AC-2** (covers REQ-2): Given a registered user, when POST /login with wrong password, then return 401 Unauthorized.
+
+## 5. Verification & Test Strategy
+- **Test Levels**: Integration
+- **Target Test Files**: `tests/test_auth.py`
+- **Mocks / Fixtures Needed**: In-memory SQLite DB
+- **Test Runner Command**: `pytest`
+""", encoding="utf-8")
+
+        # Valid spec passes strict validation
+        args_val = type("Args", (), {
+            "dir": str(self.specs_dir),
+            "id": "SPEC-001",
+            "check_tests": False,
+            "tests_dir": str(self.tests_dir),
+            "strict": True,
+            "json": False,
+        })()
+        self.assertEqual(sdd_helper.cmd_validate(args_val), 0)
+
+        # With --check-tests before tests exist -> fails
+        args_val_tests = type("Args", (), {
+            "dir": str(self.specs_dir),
+            "id": "SPEC-001",
+            "check_tests": True,
+            "tests_dir": str(self.tests_dir),
+            "strict": False,
+            "json": False,
+        })()
+        self.assertEqual(sdd_helper.cmd_validate(args_val_tests), 1)
+
+        # Add test covering only AC-1 -> still fails for AC-2
+        test_file = self.tests_dir / "test_auth.py"
+        test_file.write_text("# Covers: SPEC-001 AC-1\ndef test_login_ok(): pass\n", encoding="utf-8")
+        self.assertEqual(sdd_helper.cmd_validate(args_val_tests), 1)
+
+        # Cover AC-2 as well -> passes
+        test_file.write_text(
+            "# Covers: SPEC-001 AC-1\ndef test_login_ok(): pass\n\n"
+            "# Covers: SPEC-001 AC-2\ndef test_login_fail(): pass\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(sdd_helper.cmd_validate(args_val_tests), 0)
+
+    def test_validate_spec_catches_gaps_placeholders_and_vague_terms(self):
+        # 1. Fresh scaffolded template should fail validation
+        args_new = type("Args", (), {
+            "dir": str(self.specs_dir),
+            "title": "Unfilled Spec",
+            "id": None,
+        })()
+        self.assertEqual(sdd_helper.cmd_new(args_new), 0)
+        res_unfilled = sdd_helper.validate_spec(self.specs_dir / "SPEC-001-unfilled-spec.md")
+        self.assertTrue(len(res_unfilled["errors"]) > 0)
+
+        # 2. Spec with uncovered REQ-2, unknown REQ-99, missing REQ ref on AC-2, and vague term
+        spec_bad = self.specs_dir / "SPEC-002-bad.md"
+        spec_bad.write_text("""---
+id: SPEC-002
+title: "Bad Spec"
+status: draft
+---
+
+# SPEC-002: Bad Spec
+
+## 1. Context & Motivation (Why)
+Motivation text.
+
+## 2. Requirements & Behavior (What)
+
+### 2.1 Functional Requirements
+- **REQ-1**: Render the dashboard in a fast and intuitive way.
+- **REQ-2**: Export CSV data.
+
+### 2.3 Edge Cases & Error Handling
+Handle empty dataset.
+
+## 3. Non-Goals & Boundaries (What NOT to do)
+No PDF export.
+
+## 4. Acceptance Criteria
+- **AC-1** (covers REQ-1, REQ-99): Given data, when opening dashboard, then it renders.
+- **AC-2**: Given empty data, when opening dashboard, then show empty state.
+
+## 5. Verification & Test Strategy
+- **Test Runner Command**: `pytest`
+""", encoding="utf-8")
+
+        res_bad = sdd_helper.validate_spec(spec_bad)
+        self.assertIn("REQ-2", res_bad["uncovered_requirements"])
+        self.assertTrue(any("REQ-99" in e for e in res_bad["errors"]))
+        self.assertTrue(any("AC-2 does not reference any REQ-X" in e for e in res_bad["errors"]))
+        self.assertTrue(len(res_bad["vague_findings"]) >= 1)
+
+        # 3. Spec with only vague warning passes non-strict, fails --strict
+        spec_vague = self.specs_dir / "SPEC-003-vague.md"
+        spec_vague.write_text("""---
+id: SPEC-003
+title: "Vague Spec"
+status: draft
+---
+
+# SPEC-003: Vague Spec
+
+## 1. Context & Motivation (Why)
+Need search.
+
+## 2. Requirements & Behavior (What)
+
+### 2.1 Functional Requirements
+- **REQ-1**: Search must be fast and robust.
+
+### 2.3 Edge Cases & Error Handling
+Empty query returns empty list.
+
+## 3. Non-Goals & Boundaries (What NOT to do)
+No fuzzy matching.
+
+## 4. Acceptance Criteria
+- **AC-1** (covers REQ-1): Given items, when searching, then matching items are returned.
+
+## 5. Verification & Test Strategy
+- **Test Runner Command**: `pytest`
+""", encoding="utf-8")
+
+        args_non_strict = type("Args", (), {
+            "dir": str(self.specs_dir),
+            "id": "SPEC-003",
+            "check_tests": False,
+            "tests_dir": str(self.tests_dir),
+            "strict": False,
+            "json": False,
+        })()
+        args_strict = type("Args", (), {
+            "dir": str(self.specs_dir),
+            "id": "SPEC-003",
+            "check_tests": False,
+            "tests_dir": str(self.tests_dir),
+            "strict": True,
+            "json": False,
+        })()
+        self.assertEqual(sdd_helper.cmd_validate(args_non_strict), 0)
+        self.assertEqual(sdd_helper.cmd_validate(args_strict), 1)
+
+    def test_circular_dependency_detection_and_reverse_deps(self):
+        (self.specs_dir / "SPEC-001-a.md").write_text(
+            "---\nid: SPEC-001\ntitle: \"A\"\nstatus: approved\ndepends_on:\n  - SPEC-002\n---\n"
+        )
+        (self.specs_dir / "SPEC-002-b.md").write_text(
+            "---\nid: SPEC-002\ntitle: \"B\"\nstatus: approved\ndepends_on:\n  - SPEC-001\n---\n"
+        )
+        (self.specs_dir / "SPEC-003-c.md").write_text(
+            "---\nid: SPEC-003\ntitle: \"C\"\nstatus: draft\ndepends_on:\n  - SPEC-002\n---\n"
+        )
+
+        specs = sdd_helper.get_all_specs(self.specs_dir)
+        cycles = sdd_helper.find_dependency_cycles(specs)
+        self.assertEqual(len(cycles), 1)
+        self.assertEqual(set(cycles[0]), {"SPEC-001", "SPEC-002"})
+
+        blocks = sdd_helper.build_reverse_dependency_map(specs)
+        self.assertEqual(blocks["SPEC-002"], ["SPEC-001", "SPEC-003"])
+        self.assertEqual(blocks["SPEC-001"], ["SPEC-002"])
+
+        # check-deps fails on circular dependency
+        self.assertEqual(
+            sdd_helper.cmd_check_deps(type("Args", (), {"dir": str(self.specs_dir), "id": "SPEC-001"})()),
+            1,
+        )
+
+        # new rejects self-dependency
+        self.assertEqual(
+            sdd_helper.cmd_new(type("Args", (), {
+                "dir": str(self.specs_dir),
+                "title": "Self Loop",
+                "id": "SPEC-004",
+                "depends_on": ["SPEC-004"],
+            })()),
+            1,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

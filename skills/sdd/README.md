@@ -98,10 +98,11 @@ A zero-dependency Python script is provided at `skills/sdd/scripts/sdd_helper.py
 
 | Command                                                                                                                                                | Description                                                                                                                                      |
 | :----------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `python3 skills/sdd/scripts/sdd_helper.py list`                                                                                                        | Lists all specs grouped by status (`approved`, `draft`, `completed`, `superseded`, `rejected`), readiness (`[READY]` / `[BLOCKED]`), and next ID |
+| `python3 skills/sdd/scripts/sdd_helper.py list`                                                                                                        | Lists all specs grouped by status (`approved`, `draft`, `completed`, `superseded`, `rejected`), readiness (`[READY]` / `[BLOCKED]`), downstream impact (`[blocks: ...]`), circular dependency warnings, completion progress, and next ID |
 | `python3 skills/sdd/scripts/sdd_helper.py new --title "My Feature" [--depends-on SPEC-001] [--supersedes SPEC-001] [--refs docs/...] [--verify-clean]` | Scaffolds a new spec file in `specs/SPEC-XXX-<slug>.md` from `resources/spec-template.md`                                                        |
+| `python3 skills/sdd/scripts/sdd_helper.py validate --id SPEC-XXX [--check-tests --tests-dir tests] [--strict] [--json]`                                | Statically validates required sections, unfilled placeholders, 100% `REQ-X` → `AC-X` coverage, vague wording, and optional `AC-X` → test coverage |
 | `python3 skills/sdd/scripts/sdd_helper.py approve --id SPEC-XXX`                                                                                       | Marks a draft spec as `approved` (freezing its body for implementation)                                                                          |
-| `python3 skills/sdd/scripts/sdd_helper.py check-deps --id SPEC-XXX`                                                                                    | Verifies spec is `approved` and all `depends_on` specs are `completed`                                                                           |
+| `python3 skills/sdd/scripts/sdd_helper.py check-deps --id SPEC-XXX`                                                                                    | Verifies spec is `approved`, has no circular dependencies, and all `depends_on` specs are `completed`                                            |
 | `python3 skills/sdd/scripts/sdd_helper.py verify-clean`                                                                                                | Verifies that git working directory has no uncommitted changes before creating spec or starting coding                                           |
 | `python3 skills/sdd/scripts/sdd_helper.py freeze-tests --dir tests --spec SPEC-XXX [--commit]`                                                         | Creates/updates cryptographic checksum snapshot of `tests/` and the `SPEC-XXX` file, and optionally commits `tests/` to git                      |
 | `python3 skills/sdd/scripts/sdd_helper.py check-tests --dir tests`                                                                                     | Verifies that no frozen test file or locked spec file was modified, deleted, or added during coding                                              |
@@ -130,8 +131,8 @@ sequenceDiagram
         User->>Agent: "Create new spec for [feature]"
         Agent->>Git: verify-clean (ensure clean working tree)
         Agent->>Specs: Scaffold specs/SPEC-XXX.md from spec-template.md
-        Agent->>Agent: Run Pre-Approval Quality Gate (REQ -> AC, edge cases, test strategy)
-        Agent->>User: Present draft spec for review
+        Agent->>Agent: Run Pre-Approval Quality Gate (sdd_helper.py validate)
+        Agent->>User: Present draft spec + lean review summary
         User->>Agent: Approve spec
         Agent->>Specs: approve --id SPEC-XXX (status: approved, FROZEN)
     else Track B: Implement Spec
@@ -152,7 +153,7 @@ sequenceDiagram
             end
         end
 
-        Agent->>Tests: Run full test suite & check-tests
+        Agent->>Tests: Run full test suite, check-tests & validate --check-tests
         Agent->>Specs: close --id SPEC-XXX
         Agent->>Git: git commit -m "feat(SPEC-XXX): ... Closes: SPEC-XXX" (1 single closing commit)
         Agent->>User: Spec completed and committed!

@@ -23,6 +23,43 @@ IGNORED_TEST_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache
 IGNORED_TEST_EXTENSIONS = {".pyc", ".pyo"}
 TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "resources" / "spec-template.md"
 
+VAGUE_TERMS = (
+    "fast",
+    "quick",
+    "quickly",
+    "robust",
+    "user-friendly",
+    "intuitive",
+    "seamlessly",
+    "efficiently",
+    "appropriately",
+    "easily",
+    "smooth",
+    "smoothly",
+    "cleanly",
+    "properly",
+    "reasonable",
+    "reasonably",
+    "scalable",
+    "high performance",
+    "etc.",
+)
+
+MEASURABLE_THRESHOLD_RE = re.compile(
+    r"(\b\d+(\.\d+)?\s*(ms|s|sec|secs|seconds|min|mins|minutes|%|mb|kb|gb|tb|bytes|b|req/s|rps|px|items|retries|attempts|chars|characters|lines|rows)\b)"
+    r"|([<>]=?\s*\d+)",
+    re.IGNORECASE,
+)
+
+PLACEHOLDER_PATTERNS = (
+    re.compile(r"^\s*-\s*\*\*REQ-\d+\*\*:\s*\.\.\.\s*$"),
+    re.compile(r"\[precondition\]", re.IGNORECASE),
+    re.compile(r"\[action\]", re.IGNORECASE),
+    re.compile(r"\[expected outcome\]", re.IGNORECASE),
+    re.compile(r"\[invalid input", re.IGNORECASE),
+    re.compile(r"\[expected error", re.IGNORECASE),
+)
+
 FALLBACK_TEMPLATE_BODY = """# {spec_id}: {title}
 
 ## 1. Context & Motivation (Why)
@@ -227,6 +264,57 @@ def get_unmet_dependencies(meta: dict, status_map: dict[str, str]) -> list[str]:
     return unmet
 
 
+def build_reverse_dependency_map(specs: list[tuple[Path, dict]]) -> dict[str, list[str]]:
+    """Map each Spec ID to the sorted list of Spec IDs that depend on it."""
+    blocks: dict[str, set[str]] = {}
+    for _, meta in specs:
+        spec_id = str(meta.get("id", "")).upper()
+        for dep in (meta.get("depends_on") or []):
+            dep_upper = str(dep).upper()
+            blocks.setdefault(dep_upper, set()).add(spec_id)
+    return {k: sorted(v) for k, v in blocks.items()}
+
+
+def find_dependency_cycles(specs: list[tuple[Path, dict]]) -> list[list[str]]:
+    """Detect circular dependencies in the depends_on graph. Returns list of cycle paths."""
+    graph: dict[str, list[str]] = {}
+    for _, meta in specs:
+        spec_id = str(meta.get("id", "")).upper()
+        graph[spec_id] = [str(d).upper() for d in (meta.get("depends_on") or [])]
+
+    visited: set[str] = set()
+    in_stack: set[str] = set()
+    path: list[str] = []
+    cycles: list[list[str]] = []
+    seen_cycle_keys: set[tuple[str, ...]] = set()
+
+    def dfs(node: str) -> None:
+        visited.add(node)
+        in_stack.add(node)
+        path.append(node)
+        for neighbor in graph.get(node, []):
+            if neighbor in in_stack:
+                idx = path.index(neighbor)
+                cycle = path[idx:] + [neighbor]
+                # Canonicalize rotation to avoid duplicate cycle reports
+                core = cycle[:-1]
+                min_pos = core.index(min(core))
+                canonical = tuple(core[min_pos:] + core[:min_pos])
+                if canonical not in seen_cycle_keys:
+                    seen_cycle_keys.add(canonical)
+                    cycles.append(cycle)
+            elif neighbor not in visited and neighbor in graph:
+                dfs(neighbor)
+        path.pop()
+        in_stack.remove(node)
+
+    for node in sorted(graph.keys()):
+        if node not in visited:
+            dfs(node)
+
+    return cycles
+
+
 def load_template_body(spec_id: str, title: str) -> str:
     """Load the markdown body from resources/spec-template.md and substitute heading placeholders."""
     if TEMPLATE_PATH.exists():
@@ -265,6 +353,9 @@ def cmd_list(args):
         if sup:
             superseded_by_map[str(sup).upper()] = str(meta.get("id", "")).upper()
 
+    blocks_map = build_reverse_dependency_map(specs)
+    cycles = find_dependency_cycles(specs)
+
     by_status = {
         "approved": [],
         "draft": [],
@@ -283,13 +374,21 @@ def cmd_list(args):
 
     print(f"\n==================== SDD SPECIFICATIONS ({specs_dir}) ====================")
 
+    if cycles:
+        print(f"\n[ ! CIRCULAR DEPENDENCIES DETECTED ! ] ({len(cycles)})")
+        for cycle in cycles:
+            print(f"  * {' -> '.join(cycle)}")
+
     # 1. Approved (Ready for implementation)
     print(f"\n[ APPROVED - Ready to Implement ] ({len(by_status['approved'])})")
     if by_status["approved"]:
         for path, meta in by_status["approved"]:
+            spec_id = str(meta.get("id", "N/A")).upper()
             unmet = get_unmet_dependencies(meta, status_map)
             dep_badge = f" [BLOCKED by: {', '.join(unmet)}]" if unmet else " [READY]"
-            print(f"  * {meta.get('id', 'N/A')}: {meta.get('title', 'Untitled')}{dep_badge} -> {path}")
+            downstream = blocks_map.get(spec_id, [])
+            blocks_badge = f" [blocks: {', '.join(downstream)}]" if downstream else ""
+            print(f"  * {spec_id}: {meta.get('title', 'Untitled')}{dep_badge}{blocks_badge} -> {path}")
     else:
         print("  (None)")
 
@@ -297,9 +396,12 @@ def cmd_list(args):
     print(f"\n[ DRAFT - In Definition / Review ] ({len(by_status['draft'])})")
     if by_status["draft"]:
         for path, meta in by_status["draft"]:
+            spec_id = str(meta.get("id", "N/A")).upper()
             deps = meta.get("depends_on") or []
             dep_info = f" (depends_on: {', '.join(deps)})" if deps else ""
-            print(f"  * {meta.get('id', 'N/A')}: {meta.get('title', 'Untitled')}{dep_info} -> {path}")
+            downstream = blocks_map.get(spec_id, [])
+            blocks_badge = f" [blocks: {', '.join(downstream)}]" if downstream else ""
+            print(f"  * {spec_id}: {meta.get('title', 'Untitled')}{dep_info}{blocks_badge} -> {path}")
     else:
         print("  (None)")
 
@@ -325,8 +427,12 @@ def cmd_list(args):
         for path, meta in by_status["rejected"]:
             print(f"  * {meta.get('id', 'N/A')}: {meta.get('title', 'Untitled')}")
 
+    active_total = len(by_status["approved"]) + len(by_status["draft"]) + len(by_status["completed"])
+    completed_count = len(by_status["completed"])
+    pct = int(round((completed_count / active_total) * 100)) if active_total else 0
+
     print("----------------------------------------------------------------------")
-    print(f"Next recommended Spec ID: {next_id}\n")
+    print(f"Progress: {completed_count}/{active_total} active specs completed ({pct}%) | Next recommended Spec ID: {next_id}\n")
     return 0
 
 
@@ -360,6 +466,9 @@ def cmd_new(args):
 
     today = datetime.date.today().isoformat()
     depends_on = [d.upper() for d in (getattr(args, "depends_on", None) or [])]
+    if spec_id in depends_on:
+        print(f"Error: Specification '{spec_id}' cannot depend on itself.", file=sys.stderr)
+        return 1
     supersedes_arg = getattr(args, "supersedes", None)
     supersedes = supersedes_arg.upper() if supersedes_arg else None
     refs = list(getattr(args, "refs", None) or [])
@@ -440,12 +549,23 @@ def cmd_check_deps(args):
         print(f"ERROR: Specification '{target_id}' has status '{status}' (must be 'approved' before implementation).", file=sys.stderr)
         return 1
 
+    cycles = find_dependency_cycles(specs)
+    relevant_cycles = [c for c in cycles if target_id in c]
+    if relevant_cycles:
+        for cycle in relevant_cycles:
+            print(f"ERROR: Circular dependency detected: {' -> '.join(cycle)}", file=sys.stderr)
+        return 1
+
     unmet = get_unmet_dependencies(target_meta, status_map)
     if unmet:
         print(f"ERROR: Specification '{target_id}' has unmet dependencies that are not yet 'completed': {', '.join(unmet)}", file=sys.stderr)
         return 1
 
+    blocks_map = build_reverse_dependency_map(specs)
+    downstream = blocks_map.get(target_id, [])
     print(f"OK: Specification '{target_id}' is approved and all dependencies are satisfied.")
+    if downstream:
+        print(f"Info: Completing '{target_id}' will unblock downstream spec(s): {', '.join(downstream)}")
     return 0
 
 
@@ -796,6 +916,264 @@ def cmd_coverage_check(args):
     )
 
 
+def _strip_html_comments(text: str) -> str:
+    """Remove HTML comments (<!-- ... -->) from markdown text."""
+    return re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+
+
+def _split_markdown_sections(body: str) -> dict[str, str]:
+    """Split markdown body into heading -> section content (until next heading of same/higher level)."""
+    lines = body.splitlines()
+    headings: list[tuple[int, int, str]] = []
+    for idx, line in enumerate(lines):
+        m = re.match(r"^(#{2,3})\s+(.+?)\s*$", line)
+        if m:
+            headings.append((idx, len(m.group(1)), m.group(2).strip()))
+
+    sections: dict[str, str] = {}
+    for i, (start_idx, level, title) in enumerate(headings):
+        end_idx = len(lines)
+        for next_idx, next_level, _ in headings[i + 1:]:
+            if next_level <= level:
+                end_idx = next_idx
+                break
+        sections[title] = "\n".join(lines[start_idx + 1:end_idx])
+    return sections
+
+
+def _find_section_content(sections: dict[str, str], prefix_pattern: str) -> str | None:
+    """Find first section whose heading matches prefix_pattern (case-insensitive)."""
+    regex = re.compile(prefix_pattern, re.IGNORECASE)
+    for heading, content in sections.items():
+        if regex.search(heading):
+            return content
+    return None
+
+
+def scan_test_ac_coverage(tests_dir: Path, spec_id: str) -> dict[str, list[str]]:
+    """Scan test files for annotations like 'Covers: SPEC-XXX AC-1' (or 'SPEC-XXX AC-1, AC-2').
+    Returns mapping of AC-N -> sorted list of relative test file paths.
+    """
+    coverage: dict[str, set[str]] = {}
+    if not tests_dir.exists():
+        return {}
+
+    spec_upper = spec_id.upper()
+    spec_re = re.compile(re.escape(spec_upper), re.IGNORECASE)
+    ac_re = re.compile(r"\b(AC-\d+)\b", re.IGNORECASE)
+
+    for root, dirs, files in os.walk(tests_dir):
+        dirs[:] = [d for d in dirs if d not in IGNORED_TEST_DIRS]
+        for fname in files:
+            if Path(fname).suffix in IGNORED_TEST_EXTENSIONS:
+                continue
+            full_path = Path(root) / fname
+            try:
+                content = full_path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            rel_path = str(full_path.relative_to(tests_dir))
+            for line in content.splitlines():
+                if spec_re.search(line):
+                    for ac_match in ac_re.findall(line):
+                        coverage.setdefault(ac_match.upper(), set()).add(rel_path)
+
+    return {ac: sorted(paths) for ac, paths in sorted(coverage.items())}
+
+
+def validate_spec(
+    spec_path: Path,
+    tests_dir: Path | None = None,
+    check_tests: bool = False,
+) -> dict:
+    """Statically validate a specification for completeness, REQ->AC traceability,
+    vague language, and optional AC->Test annotation coverage.
+    """
+    meta, body = parse_frontmatter(spec_path)
+    spec_id = str(meta.get("id") or spec_path.stem).upper()
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    sections = _split_markdown_sections(body)
+
+    # 1. Required sections non-empty (ignoring HTML comments)
+    required_sections = [
+        ("1. Context & Motivation", r"^1\.\s+"),
+        ("2.1 Functional Requirements", r"^2\.1\b"),
+        ("2.3 Edge Cases & Error Handling", r"^2\.3\b"),
+        ("3. Non-Goals & Boundaries", r"^3\.\s+"),
+        ("4. Acceptance Criteria", r"^4\.\s+"),
+        ("5. Verification & Test Strategy", r"^5\.\s+"),
+    ]
+    section_texts: dict[str, str] = {}
+    for label, pattern in required_sections:
+        raw = _find_section_content(sections, pattern)
+        if raw is None:
+            errors.append(f"Missing required section: '{label}'")
+            section_texts[label] = ""
+        else:
+            cleaned = _strip_html_comments(raw).strip()
+            section_texts[label] = cleaned
+            if not cleaned:
+                errors.append(f"Section '{label}' is empty (only comments or whitespace).")
+
+    # Check Section 5 fields aren't all blank labels
+    sec5 = section_texts.get("5. Verification & Test Strategy", "")
+    if sec5:
+        non_empty_values = [
+            line for line in sec5.splitlines()
+            if line.strip() and not re.match(r"^\s*-\s*\*\*[^*]+\*\*:\s*$", line)
+        ]
+        if not non_empty_values:
+            errors.append("Section '5. Verification & Test Strategy' has no populated values.")
+
+    # 2. Check for unfilled template placeholders
+    body_no_comments = _strip_html_comments(body)
+    for line_no, line in enumerate(body_no_comments.splitlines(), start=1):
+        for pat in PLACEHOLDER_PATTERNS:
+            if pat.search(line):
+                errors.append(f"Unfilled template placeholder detected: '{line.strip()}'")
+                break
+
+    # 3. Extract REQ-X from Section 2.1 and AC-X (with REQ refs) from Section 4
+    req_section = section_texts.get("2.1 Functional Requirements", "")
+    ac_section = section_texts.get("4. Acceptance Criteria", "")
+
+    req_ids: list[str] = []
+    req_lines: dict[str, str] = {}
+    for line in req_section.splitlines():
+        m = re.match(r"^\s*[-*]\s*(?:\*\*)?(REQ-\d+)(?:\*\*)?\s*:(.*)$", line, re.IGNORECASE)
+        if m:
+            rid = m.group(1).upper()
+            if rid not in req_lines:
+                req_ids.append(rid)
+            req_lines[rid] = m.group(2).strip()
+
+    ac_ids: list[str] = []
+    ac_to_reqs: dict[str, list[str]] = {}
+    ac_lines: dict[str, str] = {}
+    for line in ac_section.splitlines():
+        m = re.match(r"^\s*[-*]\s*(?:\*\*)?(AC-\d+)(?:\*\*)?(.*)$", line, re.IGNORECASE)
+        if m:
+            aid = m.group(1).upper()
+            rest = m.group(2).strip()
+            if aid not in ac_lines:
+                ac_ids.append(aid)
+            ac_lines[aid] = rest
+            referenced = sorted(set(r.upper() for r in re.findall(r"\bREQ-\d+\b", rest, re.IGNORECASE)))
+            ac_to_reqs[aid] = referenced
+
+    if not req_ids:
+        errors.append("No numbered functional requirements (REQ-1, REQ-2, ...) found in Section 2.1.")
+    if not ac_ids:
+        errors.append("No numbered acceptance criteria (AC-1, AC-2, ...) found in Section 4.")
+
+    # Check REQ -> AC coverage
+    covered_reqs: set[str] = set()
+    req_set = set(req_ids)
+    for aid in ac_ids:
+        refs = ac_to_reqs.get(aid, [])
+        if not refs:
+            errors.append(f"{aid} does not reference any REQ-X (expected e.g. '(covers REQ-1)').")
+        for r in refs:
+            if r not in req_set:
+                errors.append(f"{aid} references unknown requirement '{r}' (not defined in Section 2.1).")
+            else:
+                covered_reqs.add(r)
+
+    uncovered_reqs = [r for r in req_ids if r not in covered_reqs]
+    for r in uncovered_reqs:
+        errors.append(f"Requirement {r} is not covered by any Acceptance Criterion (AC-X).")
+
+    # 4. Vague / untestable wording check in REQ and AC lines
+    vague_findings: list[dict[str, str]] = []
+    for item_id, text in list(req_lines.items()) + list(ac_lines.items()):
+        if MEASURABLE_THRESHOLD_RE.search(text):
+            continue
+        for term in VAGUE_TERMS:
+            if re.search(rf"\b{re.escape(term)}\b" if term.isalpha() else re.escape(term), text, re.IGNORECASE):
+                warnings.append(f"{item_id} contains vague term '{term}' without a measurable threshold.")
+                vague_findings.append({"id": item_id, "term": term})
+                break
+
+    # 5. Optional AC -> Test coverage check
+    test_coverage: dict[str, list[str]] = {}
+    uncovered_acs: list[str] = []
+    if check_tests:
+        tdir = tests_dir or Path(DEFAULT_TESTS_DIR)
+        test_coverage = scan_test_ac_coverage(tdir, spec_id)
+        for aid in ac_ids:
+            if aid not in test_coverage:
+                uncovered_acs.append(aid)
+                errors.append(f"{aid} has no test referencing '{spec_id} {aid}' in '{tdir}'.")
+
+    return {
+        "spec_id": spec_id,
+        "spec_file": str(spec_path),
+        "status": str(meta.get("status", "draft")).lower(),
+        "requirements": req_ids,
+        "acceptance_criteria": ac_ids,
+        "uncovered_requirements": uncovered_reqs,
+        "vague_findings": vague_findings,
+        "test_coverage": test_coverage if check_tests else None,
+        "uncovered_acceptance_criteria": uncovered_acs if check_tests else None,
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def cmd_validate(args):
+    """Validate a specification's structure, REQ->AC traceability, and optional test coverage."""
+    specs_dir = Path(args.dir)
+    target_id = args.id.upper()
+    target_file, _ = find_spec_by_id(specs_dir, target_id)
+
+    if not target_file:
+        print(f"ERROR: Specification '{target_id}' not found in '{specs_dir}'.", file=sys.stderr)
+        return 1
+
+    check_tests = bool(getattr(args, "check_tests", False))
+    tests_dir = Path(getattr(args, "tests_dir", DEFAULT_TESTS_DIR) or DEFAULT_TESTS_DIR)
+    strict = bool(getattr(args, "strict", False))
+    as_json = bool(getattr(args, "json", False))
+
+    result = validate_spec(target_file, tests_dir=tests_dir, check_tests=check_tests)
+    passed = len(result["errors"]) == 0 and (not strict or len(result["warnings"]) == 0)
+    result["passed"] = passed
+
+    if as_json:
+        print(json.dumps(result, indent=2))
+        return 0 if passed else 1
+
+    print(f"\n=== SDD VALIDATION: {result['spec_id']} ({target_file}) ===")
+    print(
+        f"Summary: {len(result['requirements'])} REQ(s), "
+        f"{len(result['acceptance_criteria'])} AC(s) | "
+        f"Errors: {len(result['errors'])}, Warnings: {len(result['warnings'])}"
+    )
+    if check_tests:
+        total_acs = len(result["acceptance_criteria"])
+        covered_acs = total_acs - len(result["uncovered_acceptance_criteria"] or [])
+        print(f"Test Traceability: {covered_acs}/{total_acs} AC(s) referenced in '{tests_dir}'")
+
+    if result["errors"]:
+        print("\n[ ERRORS ]")
+        for err in result["errors"]:
+            print(f"  x {err}")
+
+    if result["warnings"]:
+        print("\n[ WARNINGS ]")
+        for warn in result["warnings"]:
+            print(f"  ! {warn}")
+
+    if passed:
+        print(f"\nOK: {result['spec_id']} passed validation.")
+        return 0
+
+    print(f"\nFAILED: {result['spec_id']} did not pass validation.", file=sys.stderr)
+    return 1
+
+
 def cmd_close(args):
     """Mark a specification as completed and record its test files after verifying immutability."""
     specs_dir = Path(args.dir)
@@ -948,6 +1326,16 @@ def main():
     p_cov_check.add_argument("--specs-dir", default=DEFAULT_SPECS_DIR, help="Path to specs directory")
     p_cov_check.add_argument("--allow-drop", action="store_true", help="Allow baseline recalibration downward (refactoring)")
     p_cov_check.set_defaults(func=cmd_coverage_check)
+
+    # validate
+    p_validate = subparsers.add_parser("validate", help="Validate spec structure, REQ->AC traceability, and optional test annotations")
+    p_validate.add_argument("--id", required=True, help="Spec ID to validate (e.g. SPEC-001)")
+    p_validate.add_argument("--dir", default=DEFAULT_SPECS_DIR, help="Path to specs directory")
+    p_validate.add_argument("--check-tests", action="store_true", help="Also verify every AC-X is referenced in tests/")
+    p_validate.add_argument("--tests-dir", default=DEFAULT_TESTS_DIR, help="Path to tests directory (used with --check-tests)")
+    p_validate.add_argument("--strict", action="store_true", help="Treat warnings (e.g. vague wording) as validation errors")
+    p_validate.add_argument("--json", action="store_true", help="Output validation report as JSON")
+    p_validate.set_defaults(func=cmd_validate)
 
     # close
     p_close = subparsers.add_parser("close", help="Mark spec completed")
