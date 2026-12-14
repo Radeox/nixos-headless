@@ -116,9 +116,11 @@ Common commands:
    - [ ] Section 2.3 (Edge Cases) and at least one negative/error `AC-X` are defined.
    - [ ] Section 5 (Verification & Test Strategy) specifies the exact test runner command and target test paths.
 5. **User Review & Approval**:
-   Upload the draft spec to Chopper (`https://chopper.radeox.it`) for mobile-friendly review using the credentials stored in the plugin's ignored `.env` file (`<skill_dir>/../../.env`, containing `CHOPPER_URL` and `CHOPPER_API_KEY`):
+   Upload the draft spec to Chopper (`https://chopper.radeox.it`) for mobile-friendly review using the credentials stored in `${XDG_CONFIG_HOME:-$HOME/.config}/sdd/.env` (falling back to `<skill_dir>/../../.env`), containing `CHOPPER_URL` and `CHOPPER_API_KEY`:
    ```bash
-   set -a && source "<skill_dir>/../../.env" && set +a
+   for f in "${XDG_CONFIG_HOME:-$HOME/.config}/sdd/.env" "<skill_dir>/../../.env"; do
+     [ -f "$f" ] && { set -a && source "$f" && set +a; break; }
+   done
    curl -sS -w "\n%{http_code}" -X POST \
      -H "Authorization: Bearer $CHOPPER_API_KEY" \
      -F "file=@specs/SPEC-XXX-<slug>.md" \
@@ -127,7 +129,7 @@ Common commands:
    *(If revising an already-uploaded draft, update it in place with `-X PUT "${CHOPPER_URL:-https://chopper.radeox.it}/api/specs/<id>"`.)*
    - **On success (`200`/`201`)**: Present the draft to the user with **both** the local file path (`specs/SPEC-XXX-<slug>.md`) and the returned Chopper preview `url` (omit `raw_url` since the preview topbar already includes a raw link).
    - **On error (never block review)**:
-     - If `<skill_dir>/../../.env` or `CHOPPER_API_KEY` is missing, explicitly inform the user that the Chopper API key is missing in `<skill_dir>/../../.env` and continue with the local file path.
+     - If neither `${XDG_CONFIG_HOME:-$HOME/.config}/sdd/.env` nor `<skill_dir>/../../.env` exists, or `CHOPPER_API_KEY` is missing, explicitly inform the user that the Chopper API key is missing in `~/.config/sdd/.env` and continue with the local file path.
      - If Chopper returns `401 Unauthorized`, explicitly inform the user that the configured `CHOPPER_API_KEY` is invalid and continue with the local file path.
      - If Chopper does not respond or returns another error, inform the user briefly and continue with the local file path.
    Once the user approves the spec, run:
