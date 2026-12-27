@@ -22,6 +22,9 @@
   # Allow unfree packages
   nixpkgs.config.allowUnfree = true;
 
+  # KO: Workaround for broken python3.14-3.14.11-doc build in nixpkgs (Sphinx 9.2.0)
+  documentation.doc.enable = false;
+
   system = {
     stateVersion = "24.05";
 
